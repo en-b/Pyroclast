@@ -6,7 +6,7 @@
 #   restart  like start, but also when the model runs already: this applies new settings
 # settings.json holds the settings chosen on the page, for each model; they are passed on as options here.
 # Only one engine fits in VRAM and RAM, so a running one is stopped first (engines\nemochonk.ps1 does that for all of them).
-param([ValidateSet('start', 'stop', 'status', 'restart')][string]$Do = 'start', [ValidateSet('nemochonk', 'qwen4', 'qwen4-4bit', 'qwen4-3bit', 'qwen4-unbound', 'muse', 'muse-int4', 'muse-3bit', 'flash-next', 'deepseek', 'gemma-31b-qat', 'gemma-31b', 'gemma-26b-qat', 'gemma-26b', 'gemma-26b-8bit')][string]$Model = 'nemochonk')
+param([ValidateSet('start', 'stop', 'status', 'restart')][string]$Do = 'start', [ValidateSet('nemochonk', 'qwen4', 'qwen4-4bit', 'qwen4-3bit', 'qwen4-unbound', 'muse', 'muse-int4', 'muse-3bit', 'flash-next', 'deepseek', 'gemma-31b-qat', 'gemma-31b', 'gemma-26b-qat', 'gemma-26b', 'gemma-26b-8bit')][string]$Model = 'nemochonk', [string]$ModelsDir = '')
 $ErrorActionPreference = 'Continue'
 $AI   = Split-Path -Parent $PSScriptRoot
 $EXE  = "$PSScriptRoot\target\release\pyroclast.exe"
@@ -52,7 +52,7 @@ function StopAll {
 # The page in the browser, http://127.0.0.1:8090: opened once, however often this is called. PYROCLAST_PAGE=0 switches it off.
 function OpenPage {
   if ($env:PYROCLAST_PAGE -eq '0') { return }
-  try { Start-Process -FilePath $EXE -ArgumentList 'ui --aside on' -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -ErrorAction Stop }
+  try { Start-Process -FilePath $EXE -ArgumentList "ui --aside on$($ModelsDir ? " --models-dir $ModelsDir" : '')" -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -ErrorAction Stop }
   catch { Say "the page could not be opened: $_" }
 }
 
@@ -67,7 +67,7 @@ $null = New-Item -ItemType Directory -Force $LOGS
 foreach ($f in 'server', 'engine') { if (Test-Path -LiteralPath "$LOGS\$f.log") { Move-Item -LiteralPath "$LOGS\$f.log" -Destination "$LOGS\$f.prev.log" -Force } }
 $opts = Chosen
 Say "starting Pyroclast ($LABEL) on http://127.0.0.1:8083/v1$(if ($opts) { ", settings:$opts" })"
-$p = Start-Process -FilePath $EXE -ArgumentList "serve --model $Model$opts" -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -PassThru `
+$p = Start-Process -FilePath $EXE -ArgumentList "serve --model $Model$($ModelsDir ? " --models-dir $ModelsDir" : '')$opts" -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -PassThru `
      -RedirectStandardOutput "$LOGS\server.log" -RedirectStandardError "$LOGS\engine.log"
 $null = $p.Handle
 OpenPage

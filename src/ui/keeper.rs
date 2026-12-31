@@ -111,7 +111,9 @@ fn start(ui: &Ui, what: Start, note: String, child: &mut Option<Child>, told: &m
     let mut chosen = settings::load(&ui.root, &what.key);
     if ui.served() { chosen.retain(|c| !settings::LAN.contains(&c.0.as_str())); c.env(crate::server::BEHIND, "1"); } // the network is our business then
     if let Some(k) = &ui.key { c.env("PYROCLAST_API_KEY", k.text()); } // not among the options, which every user of this PC can see
-    let args = arguments(&ui.typed, &what, &chosen);
+    let mut args = arguments(&ui.typed, &what, &chosen);
+    // a model by short name must be looked for in the base folder the page was started with, not the usual ones
+    if let Some(b) = &ui.base { if !args.iter().any(|a| a == "--models-dir") { args.extend([format!("--models-dir"), b.to_string_lossy().into_owned()]); } }
     // the other parts of a split model may lie in any folder of the page, unless it was said where
     let places = std::env::join_paths(ui.folders()).ok().filter(|_| !args.iter().any(|a| a == "--parts"));
     c.args(args);

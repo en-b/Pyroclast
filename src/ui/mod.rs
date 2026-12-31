@@ -91,6 +91,8 @@ pub struct Ui {
     root: PathBuf,
     /// --models
     extra: Option<PathBuf>,
+    /// --models-dir: the only base folder for models; without it, `models` beside the program and above it
+    base: Option<PathBuf>,
     /// The folder of the model that followed `serve --ui`.
     beside: Option<PathBuf>,
     card: Option<pc::Card>,
@@ -113,7 +115,7 @@ pub fn run(a: &crate::Args) -> Result<(), String> {
     let browser = match a.str("browser").unwrap_or("on") { "on" => true, "off" => false, x => return Err(format!("--browser {x}: it is on or off")) };
     // a script started an engine and wants it to be seen: no second page beside an open one, no window, and this program ends when it is not needed
     let aside = match a.str("aside").unwrap_or("off") { "on" => true, "off" => false, x => return Err(format!("--aside {x}: it is on or off")) };
-    let extra = extra(a)?;
+    let (extra, base) = (extra(a)?, crate::models_dir(a)?);
     let url = format!("http://127.0.0.1:{port}");
     let listen = match TcpListener::bind(("127.0.0.1", port)) {
         Ok(l) => l,
@@ -127,7 +129,7 @@ pub fn run(a: &crate::Args) -> Result<(), String> {
         Err(e) => return Err(format!("port {port}: {e}\nAnother program uses it. Choose another one with --port N")),
     };
     let api = format!("127.0.0.1:{}", engine[0]);
-    let ui = begin(Door::Here(port), engine, api, Key::of(a)?, Typed::default(), extra, None)?;
+    let ui = begin(Door::Here(port), engine, api, Key::of(a)?, Typed::default(), extra, base, None)?;
     if aside { let u = ui.clone(); go("aside", move || leave(&u))?; }
     println!("Pyroclast {}: {url}", crate::VERSION);
     if !aside { println!("This window belongs to the page. Closing it (or Ctrl+C) also stops the model that was started there."); }
@@ -139,7 +141,7 @@ pub fn run(a: &crate::Args) -> Result<(), String> {
 /// `pyroclast serve --ui`: the page and the engine's API on the same address and ports.
 pub fn front(a: &crate::Args, ports: &[u16], hosts: Vec<String>, lan: bool, way: server::Way, key: Option<Key>) -> Result<(), String> {
     let ip = server::address(a.str("bind").unwrap_or("127.0.0.1"), CAN, key.is_some())?;
-    let (extra, https) = (extra(a)?, crate::tailscale_host(a.str("tailscale"))?);
+    let (extra, base, https) = (extra(a)?, crate::models_dir(a)?, crate::tailscale_host(a.str("tailscale"))?);
     // without --model it is the one that `serve` takes, if that is there; if not, one is chosen on the page
     let model = match crate::model_dir(a) {
         Ok(m) if !m.exists() => return Err(format!("--model {}: there is no such file or folder", m.display())),
@@ -154,7 +156,7 @@ pub fn front(a: &crate::Args, ports: &[u16], hosts: Vec<String>, lan: bool, way:
     let (mut typed, mut first, mut beside) = (Typed { id: String::new(), options }, None, None);
     if let Some(m) = model {
         let name = crate::served_name(a)?;
-        let (file, key) = models::named(&m, &name);
+        let (file, key) = models::named(&m, &name, base.as_deref());
         typed.id = models::id(&file);
         beside = file.parent().map(PathBuf::from);
         first = Some(Start { id: typed.id.clone(), name, model: a.str("model").unwrap_or(&key).into(), key, typed: true, undo: None });
@@ -164,7 +166,7 @@ pub fn front(a: &crate::Args, ports: &[u16], hosts: Vec<String>, lan: bool, way:
     let mut served = Served::new(hosts, https, ports, !ip.is_loopback(), key.is_some());
     if let Some(l) = &mut served.lan { l.get_mut().unwrap().way = way; }
     let door = Door::Served(served);
-    let ui = begin(door, vec![inner], api, key, typed, extra, beside)?;
+    let ui = begin(door, vec![inner], api, key, typed, extra, base, beside)?;
     println!("Pyroclast {}: the page http://{}, for other programs http://{1}/v1{}", crate::VERSION, ui.api, if ui.key.is_some() { ", both with your key" } else { "" });
     match first { Some(s) => ui.tell(|t| Do::Start(Box::new(s), t))?, None => println!("No model was named with --model: choose one on the page.") }
     if lan { if let Err(why) = switch_lan(&ui, Some(way)) { eprintln!("  no LAN access: {why}"); } }
@@ -179,12 +181,12 @@ fn extra(a: &crate::Args) -> Result<Option<PathBuf>, String> { a.str("models").m
 fn go(name: &str, f: impl FnOnce() + Send + 'static) -> Result<(), String> { std::thread::Builder::new().name(name.into()).spawn(f).map(|_| ()).map_err(|e| e.to_string()) }
 
 /// Everything behind the page: who looks after the engine, who watches it, the downloads and the first look for models.
-fn begin(door: Door, engine: Vec<u16>, api: String, key: Option<Key>, typed: Typed, extra: Option<PathBuf>, beside: Option<PathBuf>) -> Result<Arc<Ui>, String> {
+fn begin(door: Door, engine: Vec<u16>, api: String, key: Option<Key>, typed: Typed, extra: Option<PathBuf>, base: Option<PathBuf>, beside: Option<PathBuf>) -> Result<Arc<Ui>, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let root = exe.ancestors().find(|d| d.join("pyroclast.ps1").is_file() || d.join("pyroclast.sh").is_file()).or(exe.parent()).unwrap_or(&exe).to_path_buf();
     let (kept, link) = (Kept::load(&root), connect::Link::load(&root));
     let (tx, rx) = channel();
-    let ui = Arc::new(Ui { door, engine, api, key, typed, root, extra, beside, card: pc::card(), keeper: Mutex::new(tx), own: Mutex::default(), seen: Mutex::default(), scan: Mutex::default(), kept: Mutex::new(kept), asked: Mutex::default(), connections: AtomicUsize::new(0), hub: Default::default(), jobs: Default::default(), link: Mutex::new(link) });
+    let ui = Arc::new(Ui { door, engine, api, key, typed, root, extra, base, beside, card: pc::card(), keeper: Mutex::new(tx), own: Mutex::default(), seen: Mutex::default(), scan: Mutex::default(), kept: Mutex::new(kept), asked: Mutex::default(), connections: AtomicUsize::new(0), hub: Default::default(), jobs: Default::default(), link: Mutex::new(link) });
     ui.jobs.load(&ui.root);
     let u = ui.clone(); go("keeper", move || keeper::run(&u, rx))?;
     let u = ui.clone(); go("watch", move || watch::run(&u))?;
@@ -246,13 +248,16 @@ impl Ui {
     }
     fn folders(&self) -> Vec<PathBuf> {
         let picked = self.kept.lock().unwrap().folder.clone();
-        let mut all = models::usual();
+        // with --models-dir only it is a base; the usual ones are left out, but folders named on their own (--models, beside an explicit
+        // --model, or on the Models page) still count
+        let mut all = self.base.clone().into_iter().chain(if self.base.is_some() { Vec::new() } else { models::usual() }).collect();
         for f in self.extra.iter().chain(&self.beside).cloned().chain((!picked.is_empty()).then(|| picked.into())) { if !all.contains(&f) { all.push(f); } }
         all
     }
-    /// Where downloads go: the folder the user named, else the first of the usual ones, else a new one: beside Pyroclast's folder, as in the
-    /// docs, or in it if it holds nothing but the program.
+    /// Where downloads go: with --models-dir there, else the folder the user named, else the first of the usual ones, else a new one: beside
+    /// Pyroclast's folder, as in the docs, or in it if it holds nothing but the program.
     fn store(&self) -> PathBuf {
+        if let Some(b) = &self.base { return b.clone(); }
         let picked = PathBuf::from(self.kept.lock().unwrap().folder.clone());
         if picked.is_dir() { return picked; }
         if let Some(f) = self.extra.iter().cloned().chain(models::usual()).chain(self.beside.clone()).next() { return f; }
@@ -312,7 +317,7 @@ fn rescan(ui: &Arc<Ui>) {
     let u = ui.clone();
     let work = move || loop {
         let folders = u.folders();
-        let mut list = models::scan(&folders);
+        let mut list = models::scan(&folders, u.base.as_deref());
         // the model that followed `serve --ui`, with a word table that lies elsewhere
         if let Some((f, table)) = list.iter_mut().find(|f| f.id == u.typed.id && !f.verdict.ok).zip(u.typed.options.iter().find(|o| o.0 == "ple")) { f.with_table(&table.1); }
         let again = u.folders() != folders; // another folder was named meanwhile
@@ -570,7 +575,7 @@ mod tests {
     }
     /// Without anything behind it.
     fn bare(door: Door, engine: u16, key: Option<Key>) -> Ui {
-        Ui { door, engine: vec![engine], api: "127.0.0.1:1".into(), key, typed: Typed::default(), root: std::env::temp_dir().join(format!("pyroclast-ui-{}-bare", std::process::id())), extra: None, beside: None, card: None, keeper: Mutex::new(channel().0), own: Mutex::default(), seen: Mutex::default(), scan: Mutex::default(), kept: Mutex::default(), asked: Mutex::default(), connections: AtomicUsize::new(0), hub: Default::default(), jobs: Default::default(), link: Mutex::default() }
+        Ui { door, engine: vec![engine], api: "127.0.0.1:1".into(), key, typed: Typed::default(), root: std::env::temp_dir().join(format!("pyroclast-ui-{}-bare", std::process::id())), extra: None, base: None, beside: None, card: None, keeper: Mutex::new(channel().0), own: Mutex::default(), seen: Mutex::default(), scan: Mutex::default(), kept: Mutex::default(), asked: Mutex::default(), connections: AtomicUsize::new(0), hub: Default::default(), jobs: Default::default(), link: Mutex::default() }
     }
     /// `serve --ui` before an engine that answers with what it was asked: how to ask it.
     fn served(key: Option<&str>, open: bool) -> impl Fn(&str, &str, &str, &str) -> (u16, String) {

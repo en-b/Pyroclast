@@ -117,7 +117,7 @@ pyroclast serve --model qwen4-4bit --bind 192.168.1.5 --port 8080 --ui --api-key
   A model that has ended with an error is not started again by itself: the page says why and has a button for it.
 - **What you type counts for the model you name:** it starts with exactly these options. If you start it again on the page, the [settings](#settings) you have chosen there come on top, and count more where both say something.
   Other models that you start on the page get their own settings, and of what you typed only `--api-key`, `--gpu`, `--simd`, `--hosts`, `--progress`, `--tailscale` and `--slot-save-path`.
-- **Without `--model`** it starts NemoChonk as `serve` always does; if that is not on the PC, nothing, and you choose a model on the page. `--models DIR` looks for models there too.
+- **Without `--model`** it starts NemoChonk as `serve` always does; if that is not on the PC, nothing, and you choose a model on the page. `--models DIR` looks for models there too. `--models-dir DIR` makes DIR the only base folder: models by name are looked for there alone (no `models` beside the program or above it), and downloads go there.
 - **The engine is a process of its own,** which listens on a port from 18083 on that only this PC reaches. It ends with the program you started. What it says appears in your terminal, and in the folder `logs`.
 
 ### A key for page and API
@@ -144,6 +144,7 @@ With `--api-key KEY` only those who know the key get in. Without it nobody is as
 | `--port N` | port of the page, 8090 |
 | `--browser off` | does not open the browser |
 | `--models DIR` | looks for models there too |
+| `--models-dir DIR` | DIR is the only base folder for models, and where downloads go (see above) |
 | `--engine-port A,B` | ports of the engine, 8083,8082 |
 | `--api-key KEY` | the key of the server, if it was started with [one](#a-key-for-page-and-api) |
 

@@ -99,11 +99,11 @@ pub fn quant(name: &str) -> (String, String, Option<u32>) {
 /// A name for a path that says nothing about it and stays the same.
 pub fn id(p: &Path) -> String { format!("{:016x}", p.to_string_lossy().bytes().fold(0xCBF2_9CE4_8422_2325u64, |h, x| (h ^ x as u64).wrapping_mul(0x100_0000_01B3))) }
 
-/// Where the models with a short name are.
-fn known() -> Vec<(PathBuf, (&'static str, &'static str))> { KNOWN.iter().filter_map(|k| Some((crate::model_dir(&args(k.0)?).ok()?, *k))).collect() }
+/// Where the models with a short name are. `base` is --models-dir: then only it is searched.
+fn known(base: Option<&Path>) -> Vec<(PathBuf, (&'static str, &'static str))> { KNOWN.iter().filter_map(|k| Some((crate::model_dir(&args(k.0, base)?).ok()?, *k))).collect() }
 
 /// The model after --model as a scan of its folder finds it: its first file, and what stands for it in settings.json. `name`: as the server reports it.
-pub fn named(model: &Path, name: &str) -> (PathBuf, String) {
+pub fn named(model: &Path, name: &str, base: Option<&Path>) -> (PathBuf, String) {
     let model = std::path::absolute(model).unwrap_or(model.into());
     let first = |dir: &Path| -> Option<PathBuf> {
         let mut all = vec![];
@@ -111,12 +111,12 @@ pub fn named(model: &Path, name: &str) -> (PathBuf, String) {
         all.into_iter().map(|f| f.0).filter(|f| part(&f.file_name().unwrap_or_default().to_string_lossy()).0 == name).min()
     };
     let file = if model.is_dir() { first(&model).unwrap_or(model) } else { model };
-    let key = known().into_iter().find(|k| k.0 == file || Some(k.0.as_path()) == file.parent()).map_or(name, |k| k.1.0).to_string();
+    let key = known(base).into_iter().find(|k| k.0 == file || Some(k.0.as_path()) == file.parent()).map_or(name, |k| k.1.0).to_string();
     (file, key)
 }
 
-/// Every model in these folders, sorted as the page shows them.
-pub fn scan(folders: &[PathBuf]) -> Vec<Found> {
+/// Every model in these folders, sorted as the page shows them. `base` is --models-dir: short names are resolved in it alone.
+pub fn scan(folders: &[PathBuf], base: Option<&Path>) -> Vec<Found> {
     gguf::look_also(folders.to_vec());
     let mut all = vec![];
     for f in folders { files(f, 4, &mut all); }
@@ -131,7 +131,7 @@ pub fn scan(folders: &[PathBuf]) -> Vec<Found> {
         let (name, i, of) = part(&n);
         groups.entry((p.parent().unwrap_or(Path::new("")).into(), name.into(), of)).or_default().push((i, p.clone(), bytes));
     }
-    let known = known();
+    let known = known(base);
     // parts of one model in several folders: the folder with the first one stands for the model
     let first: Vec<(String, usize)> = groups.iter().filter(|g| g.1.iter().any(|p| p.0 == 1)).map(|g| (g.0 .1.clone(), g.0 .2)).collect();
     groups.retain(|k, parts| parts.iter().any(|p| p.0 == 1) || !first.contains(&(k.1.clone(), k.2)));
@@ -146,14 +146,18 @@ pub fn scan(folders: &[PathBuf]) -> Vec<Found> {
         let mut f = Found { id: id(&file), known: None, title: base, quant, bits, bytes: parts.iter().map(|p| p.2).sum(), parts: parts.into_iter().map(|p| (p.1, p.2)).collect(), pictures: false, verdict, file, name };
         if f.verdict.ok {
             if let Some((k, title)) = short { f.known = Some(k); f.title = title.split(", ").next().unwrap_or(title).into(); }
-            f.pictures = args(&f.model()).and_then(|a| crate::eyes_file(&a)).is_some();
+            f.pictures = args(&f.model(), base).and_then(|a| crate::eyes_file(&a)).is_some();
         }
         f
     }).collect();
     found.sort_by_key(|f| (f.verdict.kind, !f.verdict.ok, f.known.is_none(), f.title.clone(), f.bits, f.quant.clone()));
     found
 }
-fn args(model: &str) -> Option<crate::Args> { crate::Args::parse(["--model".to_string(), model.to_string()].into_iter()).ok() }
+fn args(model: &str, base: Option<&Path>) -> Option<crate::Args> {
+    let mut v = vec!["--model".to_string(), model.to_string()];
+    if let Some(b) = base { v.extend(["--models-dir".into(), b.to_string_lossy().into_owned()]); }
+    crate::Args::parse(v.into_iter()).ok()
+}
 
 /// A part that is not there is worth a word only if the model does not work without it: Qwen4 Unbound comes with a word table of its own
 /// in place of its second part.
@@ -310,7 +314,7 @@ mod tests {
         write(&d.join("Split-Q4_K-00003-of-00003.gguf"), "nemochonk");
         std::fs::write(d.join("broken.gguf"), b"GGUF").unwrap();
         std::fs::write(d.join("text.gguf"), vec![b'x'; 5000]).unwrap();
-        let all = scan(&[d.clone(), d.clone()]);
+        let all = scan(&[d.clone(), d.clone()], None);
         let get = |n: &str| all.iter().find(|f| f.name == n).unwrap_or_else(|| panic!("{n} was not found"));
         assert_eq!(all.len(), 5);
         assert!(all.iter().all(|f| !f.verdict.ok && f.known.is_none()));

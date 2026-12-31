@@ -126,7 +126,11 @@ def open_page(name, env, line=()):
     key = value(line, "--api-key", None)
     if key: env = {**env, "PYROCLAST_API_KEY": key}  # the page asks the server too
     if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")): say(name, "the page: http://127.0.0.1:8090 (from another PC: ssh -L 8090:127.0.0.1:8090)")
-    subprocess.Popen([EXE, "ui", "--aside", "on"], cwd=ROOT, env={**os.environ, **env}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    # the page must look for models where the engine was told to, not in the usual folders
+    page = [EXE, "ui", "--aside", "on"]
+    for flag in ("--models-dir", "--models"):
+        if (v := value(line, flag, None)) is not None: page += [flag, v]
+    subprocess.Popen(page, cwd=ROOT, env={**os.environ, **env}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 
 def start(name, model, given, again):

@@ -56,7 +56,7 @@ const USAGE: &str = "Pyroclast - NemoChonk Nano 95B, Qwen4 35B-A3B, Muse Glimmer
                   [--ui]                                             also serves the page in the browser, on the same address and port: http://ADDR:PORT
                   [--api-key KEY]                                    only who knows this key may use the API and that page (also as PYROCLAST_API_KEY; default: nobody is asked)
                   [--lan-bind ADDR] [--lan-port N]                   LAN interface (or 0.0.0.0 for all) and port; default all, first server port
-  pyroclast ui [--port 8090] [--browser off] [--models DIR]           a page in the browser: start and stop models, settings, chat (also without the word ui)
+  pyroclast ui [--port 8090] [--browser off] [--models DIR] [--models-dir DIR]  a page in the browser: start and stop models, settings, chat (also without the word ui)
   pyroclast chat TEXT [--file DOCUMENT] [--picture FILE] [--system TEXT] [--effort none|low|high|max]   one answer, printed as it is written
   pyroclast bench [--pp 4096] [--tg 256] [--rounds 3]                speed of reading and writing
   pyroclast logits --ids FILE --from N --out FILE [--mode decode|prefill]   raw logits of both paths
@@ -69,7 +69,7 @@ const USAGE: &str = "Pyroclast - NemoChonk Nano 95B, Qwen4 35B-A3B, Muse Glimmer
   pyroclast probe                                                    hardware checks, no model needed
   pyroclast --version                                                which version this is
 
-Common: --model nemochonk|qwen4|muse|gemma-31b-qat|gemma-26b-qat|DIR  --ple FILE (Qwen4: n-gram table from a separate GGUF)  --parts DIR (where parts of a split model lie that are not beside the others; several folders as in PATH)  --lora FILE (Muse: GGUF LoRA adapter)  --lora-scale F (default 1; 0 = off)  --ctx N (longest chat in tokens; without it what the model was made for, if it fits)  --chunk 16384  --reserve GIB (VRAM left for others)  --swaps 16 (8-bit Qwen4: 32)  --guess N (most tokens guessed per pass: 5 for Qwen, 15 for Gemma 31B, otherwise 3; 0 = off)  --draft DIR|off (draft head or draft model)
+Common: --model nemochonk|qwen4|muse|gemma-31b-qat|gemma-26b-qat|DIR  --models-dir DIR (the base folder for models by name: only this one is searched, and the page downloads there; without it, `models` beside the program and beside every folder above it)  --ple FILE (Qwen4: n-gram table from a separate GGUF)  --parts DIR (where parts of a split model lie that are not beside the others; several folders as in PATH)  --lora FILE (Muse: GGUF LoRA adapter)  --lora-scale F (default 1; 0 = off)  --ctx N (longest chat in tokens; without it what the model was made for, if it fits)  --chunk 16384  --reserve GIB (VRAM left for others)  --swaps 16 (8-bit Qwen4: 32)  --guess N (most tokens guessed per pass: 5 for Qwen, 15 for Gemma 31B, otherwise 3; 0 = off)  --draft DIR|off (draft head or draft model)
         --gpu N (which graphics card, if there are several)  --card GIB (use no more VRAM than a card of this size has)  --ram GIB (use no more RAM than this)
         --ssd auto|on|off (whether the rarest experts may stay on the SSD: if they fit nowhere else, for a longer context too, or never)
         --table auto|ram|disk (Qwen4: whether its word table for the layers lies in RAM or stays on the SSD)
@@ -107,6 +107,11 @@ impl Args {
     }
 }
 
+/// --models-dir DIR: the base folder for models by name. It may not exist yet (downloads make it), but an existing one must be a folder.
+pub fn models_dir(a: &Args) -> Result<Option<PathBuf>, String> {
+    a.str("models-dir").map(|d| std::path::absolute(d).map_err(|e| e.to_string()).and_then(|p| if p.is_file() { Err(format!("--models-dir {d}: that is a file, not a folder")) } else { Ok(p) })).transpose()
+}
+
 fn model_dir(a: &Args) -> Result<PathBuf, String> {
     let (name, file) = match a.str("model").unwrap_or("nemochonk") {
         "nemochonk" => ("NemoChonk-Nano-95B-A7B-Preview-Uncensored-MXFP4_MOE", ""),
@@ -128,6 +133,10 @@ fn model_dir(a: &Args) -> Result<PathBuf, String> {
         "gemma-31b" => ("gemma-4-31B-it-GGUF", "gemma-4-31B-it-Q4_K_S.gguf"),
         m => return gguf::folder_of_model(m.into()),
     };
+    if let Some(base) = models_dir(a)? {
+        let d = base.join(name);
+        return if d.is_dir() { Ok(if file.is_empty() { d } else { d.join(file) }) } else { Err(format!("no {name} folder in {}: use --model DIR", base.display())) };
+    }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let d = exe.ancestors().map(|d| d.join("models").join(name)).find(|d| d.is_dir()).ok_or_else(|| format!("no models/{name} folder found: use --model DIR"))?;
     Ok(if file.is_empty() { d } else { d.join(file) })
@@ -889,6 +898,18 @@ fn progress_interval(a: &Args) -> Result<Option<std::time::Duration>, String> {
     let secs: f64 = a.num("progress", 0.0)?;
     if secs == 0.0 { return Ok(None); }
     std::time::Duration::try_from_secs_f64(secs).ok().filter(|d| !d.is_zero()).map(Some).ok_or_else(|| "--progress must be a number of seconds, or 0".into())
+}
+
+#[test]
+fn models_dir_is_absolute_and_not_a_file() {
+    let parse = |s: &str| models_dir(&Args::parse(s.split_whitespace().map(str::to_owned)).unwrap());
+    assert_eq!(parse("").unwrap(), None);
+    let d = parse("--models-dir models").unwrap().unwrap();
+    assert!(d.is_absolute());
+    let file = std::env::temp_dir().join(format!("pyroclast-models-dir-{}", std::process::id()));
+    std::fs::write(&file, b"").unwrap();
+    assert!(parse(&format!("--models-dir {}", file.display())).is_err());
+    let _ = std::fs::remove_file(&file);
 }
 
 #[test]
