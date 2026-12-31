@@ -250,7 +250,7 @@ impl Ui {
         let picked = self.kept.lock().unwrap().folder.clone();
         // with --models-dir only it is a base; the usual ones are left out, but folders named on their own (--models, beside an explicit
         // --model, or on the Models page) still count
-        let mut all = self.base.clone().into_iter().chain(if self.base.is_some() { Vec::new() } else { models::usual() }).collect();
+        let mut all: Vec<PathBuf> = self.base.clone().into_iter().chain(if self.base.is_some() { Vec::new() } else { models::usual() }).collect();
         for f in self.extra.iter().chain(&self.beside).cloned().chain((!picked.is_empty()).then(|| picked.into())) { if !all.contains(&f) { all.push(f); } }
         all
     }
@@ -319,7 +319,7 @@ fn rescan(ui: &Arc<Ui>) {
         let folders = u.folders();
         let mut list = models::scan(&folders, u.base.as_deref());
         // the model that followed `serve --ui`, with a word table that lies elsewhere
-        if let Some((f, table)) = list.iter_mut().find(|f| f.id == u.typed.id && !f.verdict.ok).zip(u.typed.options.iter().find(|o| o.0 == "ple")) { f.with_table(&table.1); }
+        if let Some((f, table)) = list.iter_mut().find(|f| f.id == u.typed.id && !f.verdict.ok).zip(u.typed.options.iter().find(|o| o.0 == "ple")) { f.with_table(&table.1, u.base.as_deref()); }
         let again = u.folders() != folders; // another folder was named meanwhile
         let mut s = u.scan.lock().unwrap();
         (s.list, s.folders) = (list, folders);

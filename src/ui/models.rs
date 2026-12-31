@@ -41,11 +41,11 @@ impl Found {
     /// What stands for this model in settings.json.
     pub fn key(&self) -> &str { self.known.unwrap_or(&self.name) }
     /// Judges it again with the word table from this file (--ple).
-    pub fn with_table(&mut self, table: &str) {
+    pub fn with_table(&mut self, table: &str, base: Option<&Path>) {
         let Ok(mut g) = Gguf::open(&self.file) else { return };
         if crate::other_table(&mut g, table).is_err() { return; }
         self.verdict = judge(g);
-        self.pictures = self.verdict.ok && args(&self.model()).and_then(|a| crate::eyes_file(&a)).is_some();
+        self.pictures = self.verdict.ok && args(&self.model(), base).and_then(|a| crate::eyes_file(&a)).is_some();
     }
     /// What follows --model.
     pub fn model(&self) -> String { self.known.map_or_else(|| self.file.to_string_lossy().into_owned(), |k| k.into()) }
@@ -139,11 +139,11 @@ pub fn scan(folders: &[PathBuf], base: Option<&Path>) -> Vec<Found> {
         parts.sort();
         let file = parts[0].1.clone();
         let short = known.iter().find(|k| k.0 == file || k.0 == dir).map(|k| k.1); // NemoChonk's is a folder
-        let (base, quant, bits) = quant(&name);
+        let (title, quant, bits) = quant(&name);
         let far: Vec<usize> = gguf::elsewhere(&parts.iter().map(|p| p.1.clone()).collect::<Vec<_>>()).iter().map(|p| part(&p.file_name().unwrap_or_default().to_string_lossy()).1).collect();
         let missing: Vec<usize> = (1..=of).filter(|i| !parts.iter().any(|p| p.0 == *i) && !far.contains(i)).collect();
         let verdict = with_parts(check(&file), &missing, of);
-        let mut f = Found { id: id(&file), known: None, title: base, quant, bits, bytes: parts.iter().map(|p| p.2).sum(), parts: parts.into_iter().map(|p| (p.1, p.2)).collect(), pictures: false, verdict, file, name };
+        let mut f = Found { id: id(&file), known: None, title, quant, bits, bytes: parts.iter().map(|p| p.2).sum(), parts: parts.into_iter().map(|p| (p.1, p.2)).collect(), pictures: false, verdict, file, name };
         if f.verdict.ok {
             if let Some((k, title)) = short { f.known = Some(k); f.title = title.split(", ").next().unwrap_or(title).into(); }
             f.pictures = args(&f.model(), base).and_then(|a| crate::eyes_file(&a)).is_some();
