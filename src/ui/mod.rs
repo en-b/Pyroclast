@@ -60,7 +60,36 @@ fn files() -> u64 {
 struct Kept { folder: String, last: (String, String) }
 /// The models that were found, and where was looked.
 #[derive(Default)]
-struct Scan { busy: bool, folders: Vec<PathBuf>, list: Vec<models::Found> }
+struct Scan { busy: bool, again: bool, folders: Vec<PathBuf>, list: Vec<models::Found> }
+
+#[derive(Clone, Default, PartialEq)]
+struct ModelConfig {
+    /// --models
+    extra: Option<PathBuf>,
+    /// --models-dir: the only base folder for models; without it, `models` beside the program and above it
+    base: Option<PathBuf>,
+}
+impl ModelConfig {
+    fn json(&self) -> String {
+        let path = |p: &Option<PathBuf>| p.as_ref().map_or_else(|| String::from("null"), |p| q(&p.to_string_lossy()));
+        format!("{{\"extra\":{},\"base\":{}}}", path(&self.extra), path(&self.base))
+    }
+    fn from_json(b: &J) -> Result<Self, String> {
+        let path = |name: &str, directory: bool| -> Result<Option<PathBuf>, String> {
+            let s = match b.get(name) {
+                None => return Ok(None),
+                Some(J::Str(s)) => s,
+                Some(_) => return Err(format!("{name} must be a path or null")),
+            };
+            let p = PathBuf::from(s);
+            if !p.is_absolute() { return Err(format!("{name} must be an absolute path")); }
+            if directory && !p.is_dir() { return Err(format!("{name} is not a folder")); }
+            if !directory && p.is_file() { return Err(format!("{name} is a file, not a folder")); }
+            Ok(Some(p))
+        };
+        Ok(Self { extra: path("extra", true)?, base: path("base", false)? })
+    }
+}
 
 /// Who may open the page. `Here`: only this PC, on this port. `Served`: whoever reaches the server (serve --ui).
 enum Door { Here(u16), Served(Served) }
@@ -89,10 +118,8 @@ pub struct Ui {
     typed: Typed,
     /// The folder of pyroclast.ps1 and pyroclast.sh, with settings.json and logs.
     root: PathBuf,
-    /// --models
-    extra: Option<PathBuf>,
-    /// --models-dir: the only base folder for models; without it, `models` beside the program and above it
-    base: Option<PathBuf>,
+    /// --models and --models-dir; a second launcher can replace them on an aside page.
+    places: Mutex<ModelConfig>,
     /// The folder of the model that followed `serve --ui`.
     beside: Option<PathBuf>,
     card: Option<pc::Card>,
@@ -121,6 +148,7 @@ pub fn run(a: &crate::Args) -> Result<(), String> {
         Ok(l) => l,
         // started a second time: show the page that is there
         Err(_) if there(port).is_some() => {
+            if aside { reconfigure(port, ModelConfig { extra: extra.clone(), base: base.clone() })?; }
             let open = aside && there(port).is_some_and(|s| s.contains("\"open\":true"));
             println!("The page is there already: {url}");
             if browser && !open { pc::open(&url); }
@@ -186,7 +214,7 @@ fn begin(door: Door, engine: Vec<u16>, api: String, key: Option<Key>, typed: Typ
     let root = exe.ancestors().find(|d| d.join("pyroclast.ps1").is_file() || d.join("pyroclast.sh").is_file()).or(exe.parent()).unwrap_or(&exe).to_path_buf();
     let (kept, link) = (Kept::load(&root), connect::Link::load(&root));
     let (tx, rx) = channel();
-    let ui = Arc::new(Ui { door, engine, api, key, typed, root, extra, base, beside, card: pc::card(), keeper: Mutex::new(tx), own: Mutex::default(), seen: Mutex::default(), scan: Mutex::default(), kept: Mutex::new(kept), asked: Mutex::default(), connections: AtomicUsize::new(0), hub: Default::default(), jobs: Default::default(), link: Mutex::new(link) });
+    let ui = Arc::new(Ui { door, engine, api, key, typed, root, places: Mutex::new(ModelConfig { extra, base }), beside, card: pc::card(), keeper: Mutex::new(tx), own: Mutex::default(), seen: Mutex::default(), scan: Mutex::default(), kept: Mutex::new(kept), asked: Mutex::default(), connections: AtomicUsize::new(0), hub: Default::default(), jobs: Default::default(), link: Mutex::new(link) });
     ui.jobs.load(&ui.root);
     let u = ui.clone(); go("keeper", move || keeper::run(&u, rx))?;
     let u = ui.clone(); go("watch", move || watch::run(&u))?;
@@ -212,6 +240,22 @@ fn meet(ui: &Arc<Ui>, s: TcpStream) {
 fn switch_lan(ui: &Arc<Ui>, way: Option<server::Way>) -> Result<(), String> {
     let (Some(f), u) = (ui.front(), ui.clone()) else { return Err("this is not the server".into()) };
     server::switch_ports(&f.lan, &f.open, &f.ports, way, lan_ips, &server::others(CAN, ui.key.is_some()), move |s| meet(&u, s))
+}
+
+/// Give an existing aside page the folders of a second launcher, rather than leaving it with the first launcher's folders.
+fn reconfigure(port: u16, config: ModelConfig) -> Result<(), String> {
+    let body = config.json();
+    let mut s = watch::connect(port).ok_or_else(|| format!("port {port}: the page stopped answering"))?;
+    s.set_read_timeout(Some(Duration::from_secs(3))).map_err(|e| e.to_string())?;
+    s.set_write_timeout(Some(Duration::from_secs(3))).map_err(|e| e.to_string())?;
+    let head = format!("POST /api/model-config HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+    s.write_all(head.as_bytes()).and_then(|_| s.write_all(body.as_bytes())).map_err(|e| e.to_string())?;
+    let mut response = String::new();
+    s.read_to_string(&mut response).map_err(|e| e.to_string())?;
+    let code = response.lines().next().and_then(|l| l.split_whitespace().nth(1)).and_then(|c| c.parse::<u16>().ok()).unwrap_or(0);
+    if code == 200 { return Ok(()); }
+    let why = response.split_once("\r\n\r\n").and_then(|(_, b)| J::parse(b).ok()).and_then(|j| j.get("error").and_then(J::str).map(|e| e.to_string())).unwrap_or_else(|| format!("HTTP {code}"));
+    Err(format!("the running page could not apply the new model folders: {why}"))
 }
 
 /// What our page on a port says, also one from before it knew /api/open.
@@ -246,21 +290,34 @@ impl Ui {
         change(&mut k);
         if *k != before { let _ = settings::replace(&self.root.join("ui.json"), &k.json()); }
     }
+    fn set_model_config(&self, config: ModelConfig) -> bool {
+        {
+            let mut places = self.places.lock().unwrap();
+            if *places == config { return false; }
+            *places = config;
+        }
+        self.scan.lock().unwrap().again = true;
+        true
+    }
+    fn model_base(&self) -> Option<PathBuf> { self.places.lock().unwrap().base.clone() }
     fn folders(&self) -> Vec<PathBuf> {
+        let ModelConfig { extra, base } = self.places.lock().unwrap().clone();
         let picked = self.kept.lock().unwrap().folder.clone();
         // with --models-dir only it is a base; the usual ones are left out, but folders named on their own (--models, beside an explicit
         // --model, or on the Models page) still count
-        let mut all: Vec<PathBuf> = self.base.clone().into_iter().chain(if self.base.is_some() { Vec::new() } else { models::usual() }).collect();
-        for f in self.extra.iter().chain(&self.beside).cloned().chain((!picked.is_empty()).then(|| picked.into())) { if !all.contains(&f) { all.push(f); } }
+        let has_base = base.is_some();
+        let mut all: Vec<PathBuf> = base.into_iter().chain(if has_base { Vec::new() } else { models::usual() }).collect();
+        for f in extra.iter().chain(&self.beside).cloned().chain((!picked.is_empty()).then(|| picked.into())) { if !all.contains(&f) { all.push(f); } }
         all
     }
     /// Where downloads go: with --models-dir there, else the folder the user named, else the first of the usual ones, else a new one: beside
     /// Pyroclast's folder, as in the docs, or in it if it holds nothing but the program.
     fn store(&self) -> PathBuf {
-        if let Some(b) = &self.base { return b.clone(); }
+        let ModelConfig { extra, base } = self.places.lock().unwrap().clone();
+        if let Some(b) = base { return b; }
         let picked = PathBuf::from(self.kept.lock().unwrap().folder.clone());
         if picked.is_dir() { return picked; }
-        if let Some(f) = self.extra.iter().cloned().chain(models::usual()).chain(self.beside.clone()).next() { return f; }
+        if let Some(f) = extra.iter().cloned().chain(models::usual()).chain(self.beside.clone()).next() { return f; }
         let beside = if self.root.join("pyroclast.ps1").is_file() || self.root.join("pyroclast.sh").is_file() { self.root.parent() } else { None };
         beside.unwrap_or(&self.root).join("models")
     }
@@ -311,17 +368,20 @@ impl Ui {
     }
 }
 
-/// Looks for models in the background. A second one while the first is busy does nothing.
+/// Looks for models in the background. A second one while the first is busy asks for another pass.
 fn rescan(ui: &Arc<Ui>) {
-    { let mut s = ui.scan.lock().unwrap(); if s.busy { return; } s.busy = true; }
+    { let mut s = ui.scan.lock().unwrap(); if s.busy { s.again = true; return; } s.busy = true; s.again = false; }
     let u = ui.clone();
     let work = move || loop {
         let folders = u.folders();
-        let mut list = models::scan(&folders, u.base.as_deref());
+        let base = u.model_base();
+        let mut list = models::scan(&folders, base.as_deref());
         // the model that followed `serve --ui`, with a word table that lies elsewhere
-        if let Some((f, table)) = list.iter_mut().find(|f| f.id == u.typed.id && !f.verdict.ok).zip(u.typed.options.iter().find(|o| o.0 == "ple")) { f.with_table(&table.1, u.base.as_deref()); }
-        let again = u.folders() != folders; // another folder was named meanwhile
+        if let Some((f, table)) = list.iter_mut().find(|f| f.id == u.typed.id && !f.verdict.ok).zip(u.typed.options.iter().find(|o| o.0 == "ple")) { f.with_table(&table.1, base.as_deref()); }
+        let again = u.folders() != folders || u.model_base() != base; // another folder was named meanwhile
         let mut s = u.scan.lock().unwrap();
+        let again = again || s.again;
+        s.again = false;
         (s.list, s.folders) = (list, folders);
         if !again { s.busy = false; drop(s); connect::sync(&u); return; }
     };
@@ -465,6 +525,12 @@ fn answer(ui: &Arc<Ui>, method: &str, path: &str, body: &[u8]) -> Option<Result<
         ("POST", "/api/models/look") => sent().and_then(|b| ui.found(&b)).map(|f| ui.look(&f).json(ui.runs(&f))),
         ("POST", "/api/models/delete") => done(sent().and_then(|b| { let r = ui.delete(&b); rescan(ui); r })),
         ("POST", "/api/scan") => { rescan(ui); Ok("{}".into()) }
+        ("POST", "/api/model-config") => sent().and_then(|b| {
+            let config = ModelConfig::from_json(&b)?;
+            if ui.served() { return Err("The running page belongs to a server; stop it before changing model folders.".into()); }
+            if ui.set_model_config(config) { rescan(ui); }
+            Ok("{}".into())
+        }),
         ("POST", "/api/folder") => done(sent().and_then(|b| {
             let path = b.get("path").and_then(J::str).unwrap_or("").trim().trim_matches('"').to_string();
             if !path.is_empty() && !(PathBuf::from(&path).is_absolute() && PathBuf::from(&path).is_dir()) { return Err("There is no such folder. Write the whole path, as the address bar of the file manager shows it.".into()); }
@@ -575,7 +641,7 @@ mod tests {
     }
     /// Without anything behind it.
     fn bare(door: Door, engine: u16, key: Option<Key>) -> Ui {
-        Ui { door, engine: vec![engine], api: "127.0.0.1:1".into(), key, typed: Typed::default(), root: std::env::temp_dir().join(format!("pyroclast-ui-{}-bare", std::process::id())), extra: None, base: None, beside: None, card: None, keeper: Mutex::new(channel().0), own: Mutex::default(), seen: Mutex::default(), scan: Mutex::default(), kept: Mutex::default(), asked: Mutex::default(), connections: AtomicUsize::new(0), hub: Default::default(), jobs: Default::default(), link: Mutex::default() }
+        Ui { door, engine: vec![engine], api: "127.0.0.1:1".into(), key, typed: Typed::default(), root: std::env::temp_dir().join(format!("pyroclast-ui-{}-bare", std::process::id())), places: Mutex::default(), beside: None, card: None, keeper: Mutex::new(channel().0), own: Mutex::default(), seen: Mutex::default(), scan: Mutex::default(), kept: Mutex::default(), asked: Mutex::default(), connections: AtomicUsize::new(0), hub: Default::default(), jobs: Default::default(), link: Mutex::default() }
     }
     /// `serve --ui` before an engine that answers with what it was asked: how to ask it.
     fn served(key: Option<&str>, open: bool) -> impl Fn(&str, &str, &str, &str) -> (u16, String) {
@@ -640,6 +706,28 @@ mod tests {
             assert_eq!(ask("POST", "/api/login", "", "{\"key\":\"x\"}").0, 404);
         }
     }
+    #[test] fn model_config_can_be_replaced() {
+        let root = std::env::temp_dir().join(format!("pyroclast-model-config-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let extra = root.join("extra one");
+        let base = root.join("base one");
+        std::fs::create_dir_all(&extra).unwrap();
+        std::fs::create_dir_all(&base).unwrap();
+        let ui = bare(Door::Here(1), 1, None);
+        let first = ModelConfig { extra: Some(extra), base: Some(base) };
+        assert!(ui.set_model_config(first.clone()));
+        assert!(!ui.set_model_config(first.clone()));
+        assert!(ModelConfig::from_json(&J::parse(&first.json()).unwrap()).unwrap() == first);
+        let next_base = root.join("base two");
+        let next = ModelConfig { extra: None, base: Some(next_base.clone()) };
+        assert!(ui.set_model_config(next));
+        assert_eq!(ui.model_base(), Some(next_base.clone()));
+        assert!(ui.folders().contains(&next_base));
+        assert_eq!(ui.store(), next_base);
+        assert!(ModelConfig::from_json(&J::parse(r#"{"extra":"relative","base":null}"#).unwrap()).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test] fn starts_only_what_was_found() {
         let (tx, _rx) = channel();
         let verdict = models::Verdict { kind: models::Kind::Muse, ok: false, why: "no".into(), detail: String::new() };

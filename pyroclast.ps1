@@ -49,10 +49,14 @@ function StopAll {
   Say 'the old Pyroclast process has not ended after 30 s'
 }
 
+$modelsDirArg = ''
+# Start-Process joins ArgumentList into one command line; keep spaces in DIR quoted.
+if ($ModelsDir) { $modelsDirArg = ' --models-dir "' + $ModelsDir + '"' }
+
 # The page in the browser, http://127.0.0.1:8090: opened once, however often this is called. PYROCLAST_PAGE=0 switches it off.
 function OpenPage {
   if ($env:PYROCLAST_PAGE -eq '0') { return }
-  try { Start-Process -FilePath $EXE -ArgumentList "ui --aside on$($ModelsDir ? " --models-dir $ModelsDir" : '')" -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -ErrorAction Stop }
+  try { Start-Process -FilePath $EXE -ArgumentList "ui --aside on$modelsDirArg" -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -ErrorAction Stop }
   catch { Say "the page could not be opened: $_" }
 }
 
@@ -67,7 +71,7 @@ $null = New-Item -ItemType Directory -Force $LOGS
 foreach ($f in 'server', 'engine') { if (Test-Path -LiteralPath "$LOGS\$f.log") { Move-Item -LiteralPath "$LOGS\$f.log" -Destination "$LOGS\$f.prev.log" -Force } }
 $opts = Chosen
 Say "starting Pyroclast ($LABEL) on http://127.0.0.1:8083/v1$(if ($opts) { ", settings:$opts" })"
-$p = Start-Process -FilePath $EXE -ArgumentList "serve --model $Model$($ModelsDir ? " --models-dir $ModelsDir" : '')$opts" -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -PassThru `
+$p = Start-Process -FilePath $EXE -ArgumentList "serve --model $Model$modelsDirArg$opts" -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -PassThru `
      -RedirectStandardOutput "$LOGS\server.log" -RedirectStandardError "$LOGS\engine.log"
 $null = $p.Handle
 OpenPage
