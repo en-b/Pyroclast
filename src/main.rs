@@ -109,7 +109,21 @@ impl Args {
 
 /// --models-dir DIR: the base folder for models by name. It may not exist yet (downloads make it), but an existing one must be a folder.
 pub fn models_dir(a: &Args) -> Result<Option<PathBuf>, String> {
-    a.str("models-dir").map(|d| std::path::absolute(d).map_err(|e| e.to_string()).and_then(|p| if p.is_file() { Err(format!("--models-dir {d}: that is a file, not a folder")) } else { Ok(p) })).transpose()
+    a.str("models-dir").map(|d| {
+        let p = std::path::absolute(d).map_err(|e| e.to_string())?;
+        let not_folder = || format!("--models-dir {d}: that is not a folder");
+        match std::fs::symlink_metadata(&p) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(p),
+            Err(e) => Err(format!("--models-dir {d}: cannot inspect path: {e}")),
+            Ok(link) => match std::fs::metadata(&p) {
+                Ok(m) if m.is_dir() => Ok(p),
+                Ok(m) if m.is_file() => Err(format!("--models-dir {d}: that is a file, not a folder")),
+                Ok(_) => Err(not_folder()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && link.file_type().is_symlink() => Err(format!("--models-dir {d}: that is a dangling symlink, not a folder")),
+                Err(e) => Err(format!("--models-dir {d}: cannot inspect path: {e}")),
+            },
+        }
+    }).transpose()
 }
 
 fn model_dir(a: &Args) -> Result<PathBuf, String> {
@@ -900,16 +914,55 @@ fn progress_interval(a: &Args) -> Result<Option<std::time::Duration>, String> {
     std::time::Duration::try_from_secs_f64(secs).ok().filter(|d| !d.is_zero()).map(Some).ok_or_else(|| "--progress must be a number of seconds, or 0".into())
 }
 
+#[cfg(test)]
+fn models_dir_test_root(tag: &str) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!("pyroclast-models-dir-{}-{tag}-{id}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir(&root).unwrap();
+    root
+}
+
+#[cfg(test)]
+fn parse_models_dir(path: &std::path::Path) -> Result<Option<PathBuf>, String> {
+    models_dir(&Args::parse(["--models-dir".to_owned(), path.to_string_lossy().into_owned()].into_iter()).unwrap())
+}
+
 #[test]
 fn models_dir_is_absolute_and_not_a_file() {
-    let parse = |s: &str| models_dir(&Args::parse(s.split_whitespace().map(str::to_owned)).unwrap());
-    assert_eq!(parse("").unwrap(), None);
-    let d = parse("--models-dir models").unwrap().unwrap();
+    assert_eq!(models_dir(&Args::parse(std::iter::empty()).unwrap()).unwrap(), None);
+    let root = models_dir_test_root("paths");
+    let relative = std::path::PathBuf::from("target").join(root.file_name().unwrap()).join("missing");
+    let d = parse_models_dir(&relative).unwrap().unwrap();
     assert!(d.is_absolute());
-    let file = std::env::temp_dir().join(format!("pyroclast-models-dir-{}", std::process::id()));
+    assert_eq!(d, std::path::absolute(&relative).unwrap());
+    let missing = root.join("missing");
+    assert_eq!(parse_models_dir(&missing).unwrap(), Some(missing));
+    let dir = root.join("directory");
+    std::fs::create_dir(&dir).unwrap();
+    assert_eq!(parse_models_dir(&dir).unwrap(), Some(dir.clone()));
+    let file = root.join("file");
     std::fs::write(&file, b"").unwrap();
-    assert!(parse(&format!("--models-dir {}", file.display())).is_err());
-    let _ = std::fs::remove_file(&file);
+    let error = parse_models_dir(&file).unwrap_err();
+    assert!(error.contains("not a folder"), "{error}");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn models_dir_symlink_validation() {
+    let root = models_dir_test_root("symlinks");
+    let dir = root.join("directory");
+    std::fs::create_dir(&dir).unwrap();
+    let link = root.join("directory-link");
+    std::os::unix::fs::symlink(&dir, &link).unwrap();
+    assert_eq!(parse_models_dir(&link).unwrap(), Some(link));
+    let dangling = root.join("dangling");
+    std::os::unix::fs::symlink(root.join("absent"), &dangling).unwrap();
+    let error = parse_models_dir(&dangling).unwrap_err();
+    assert!(error.contains("dangling symlink"), "{error}");
+    std::fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]
